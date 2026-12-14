@@ -1,33 +1,29 @@
 {
-    "required_api_version": "^2.0.0",
-    "name": "ProtonDB Search",
-    "description": "Search on ProtonDB",
-    "developer_name": "NoXPhasma",
-    "icon": "icon.svg",
-    "options": {
-        "query_debounce": 1.0
+  "api_version": "3.0",
+  "name": "ProtonDB Search",
+  "authors": "NoXPhasma (original), Serushyy (Ulauncher 6 port)",
+  "icon": "icon.svg",
+  "input_debounce": 0.45,
+  "triggers": {
+    "protondb": {
+      "name": "ProtonDB Search",
+      "description": "Search Steam games by name and open them on ProtonDB",
+      "default_keyword": "protondb"
     },
-    "preferences": [
-        {
-            "id": "keyword",
-            "type": "keyword",
-            "name": "ProtonDB Search",
-            "description": "Global keyword used by this extension",
-            "default_value": "protondb"
-        },
-        {
-            "id": "appid",
-            "type": "keyword",
-            "name": "ProtonDB Appid Search",
-            "description": "Keyword to search by appid",
-            "default_value": "appid"
-        },
-        {
-            "id": "search_results",
-            "type": "input",
-            "name": "Max number of search entries to show",
-            "description": "Enter the maximum number of matching search results to show, default is 5",
-            "default_value": 5
-        }
-    ]
+    "appid": {
+      "name": "ProtonDB App ID",
+      "description": "Open ProtonDB by exact Steam App ID",
+      "default_keyword": "appid"
+    }
+  },
+  "preferences": {
+    "search_results": {
+      "name": "Maximum results",
+      "description": "Number of Steam search results to show (1–5)",
+      "type": "number",
+      "default_value": 5,
+      "min": 1,
+      "max": 5
+    }
+  }
 }

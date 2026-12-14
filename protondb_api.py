@@ -1,91 +1,91 @@
+"""Small, bounded Steam Store and ProtonDB lookups."""
+from concurrent.futures import ThreadPoolExecutor, wait
+from functools import lru_cache
 import json
-import os
-import requests
-import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
 
-JSON_FILE = os.path.join(os.path.dirname(__file__), 'steamapi.json')
-PDB_API = 'https://www.protondb.com/api/v1/reports/summaries/'
-USERAGENT = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:103.0)'
-             ' Gecko/20100101 Firefox/103.0', 'Referer': '-'}
-
-
-def Sort(e):
-    """Sort Function."""
-    return e[0]["len"]
+STORE = "https://store.steampowered.com/api/storesearch/"
+PROTONDB = "https://www.protondb.com"
+SUMMARIES = f"{PROTONDB}/api/v1/reports/summaries/"
+MAX_RESULTS = 5
+TIERS = {"platinum", "gold", "silver", "bronze", "borked", "native"}
+RATING_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="protondb")
 
 
-def get_protondb(appid):
-    """Get Proton rating from ProtonDB."""
-    resp = requests.get(f'{PDB_API}{appid}.json', headers=USERAGENT)
-    if resp.ok:
-        pdb = json.loads(resp.text)
-        return pdb["tier"]
-    else:
-        return "Not Found"
+def read_json(url, timeout):
+    request = Request(url, headers={
+        "Accept": "application/json",
+        "User-Agent": "Ulauncher-ProtonDB-Search/1.0",
+    })
+    with urlopen(request, timeout=timeout) as response:
+        data = response.read(512 * 1024 + 1)
+    if len(data) > 512 * 1024:
+        raise ValueError("Response too large")
+    value = json.loads(data)
+    if not isinstance(value, dict):
+        raise ValueError("Unexpected JSON response")
+    return value
 
 
-def create_json(list, num, err):
-    """Create json string."""
-    newj = []
-    li = 0
-    error = 0
-    for i in list:
-        pdb = get_protondb(i[0]["appid"])
-        if pdb != "Not Found":
-            pdb = pdb.title()
-            jj = {"name": i[0]["name"], "appid": i[0]["appid"], "pdb": pdb}
-            newj.append(jj)
-            # sleep to prevent hammering the server
-            time.sleep(0.2)
-            li += 1
-            if li == num:
-                break
-        else:
-            error += 1
-            if error == err:
-                break
-    return newj
+def is_appid(value):
+    return value.isascii() and value.isdecimal() and 0 < len(value) <= 10 and 0 < int(value) <= 4294967295
 
 
-def get_data_appid(query, num=5, err=10):
-    """Get data by appid."""
-    f = open(JSON_FILE,)
-    json_list = json.load(f)
+def search_steam(query, limit=MAX_RESULTS):
+    url = STORE + "?" + urlencode({"term": query, "l": "english", "cc": "us"})
+    data = read_json(url, timeout=4.0)
+    items = data.get("items")
+    if items is None and data.get("total") == 0:
+        return []
+    if not isinstance(items, list):
+        raise ValueError("Steam returned no result list")
+    matches = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict) or item.get("type", "app") != "app":
+            continue
+        appid, name = str(item.get("id", "")), item.get("name")
+        if not is_appid(appid) or not isinstance(name, str) or not name.strip() or appid in seen:
+            continue
+        seen.add(appid)
+        matches.append((appid, name.strip()))
+        if len(matches) >= limit:
+            break
+    return matches
 
-    # extract games data by query string
-    # and store it in a list
-    list = []
-    for i in range(1, len(json_list["applist"]['apps'])):
-        el = json_list["applist"]['apps'][i]
-        if str(query) in str(el['appid']):
-            list.append([{'name': el['name'],
-                        'appid': el['appid'], 'len': len(el['name'])}])
-    # sort the list
-    list.sort(reverse=False, key=Sort)
 
-    # create json string
-    newj = create_json(list, num, err)
-    # return json string
-    return json.dumps(newj)
+@lru_cache(maxsize=256)
+def _get_tier(appid):
+    try:
+        tier = read_json(f"{SUMMARIES}{appid}.json", timeout=4.0).get("tier")
+    except HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+    return tier.title() if isinstance(tier, str) and tier in TIERS else None
 
 
-def get_data(query, num=5, err=10):
-    """Get data by string."""
-    f = open(JSON_FILE,)
-    json_list = json.load(f)
+def lookup_tiers(appids, budget=4.0):
+    jobs = {RATING_POOL.submit(_get_tier, appid): appid for appid in appids}
+    done, pending = wait(jobs, timeout=budget)
+    for job in pending:
+        job.cancel()
+    tiers = {}
+    for job in done:
+        try:
+            if tier := job.result():
+                tiers[jobs[job]] = tier
+        except (OSError, ValueError):
+            # Ratings are optional; a failure must never hide a Steam match.
+            pass
+    return tiers
 
-    # extract games data by query string
-    # and store it in a list
-    list = []
-    for i in range(1, len(json_list["applist"]['apps'])):
-        el = json_list["applist"]['apps'][i]
-        if query.lower().strip() in el['name'].lower().strip():
-            list.append([{'name': el['name'],
-                        'appid': el['appid'], 'len': len(el['name'])}])
-    # sort the list
-    list.sort(reverse=False, key=Sort)
 
-    # create json string
-    newj = create_json(list, num, err)
-    # return json string
-    return json.dumps(newj)
+def app_url(appid):
+    return f"{PROTONDB}/app/{appid}"
+
+
+def search_url(query):
+    return f"{PROTONDB}/search?" + urlencode({"q": query})

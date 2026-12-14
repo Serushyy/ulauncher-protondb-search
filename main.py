@@ -1,74 +1,72 @@
-from ulauncher.api.client.Extension import Extension
-from ulauncher.api.client.EventListener import EventListener
-from ulauncher.api.shared.event import KeywordQueryEvent
-from ulauncher.api.shared.item.ExtensionResultItem import ExtensionResultItem
-from ulauncher.api.shared.action.RenderResultListAction import RenderResultListAction
-from ulauncher.api.shared.action.HideWindowAction import HideWindowAction
-from ulauncher.api.shared.action.OpenUrlAction import OpenUrlAction
-import requests
-import json
-import os
-import time
-import protondb_api
+"""Search by game name or open a ProtonDB page by exact Steam App ID."""
+from ulauncher.api import Extension, Result, effects
 
-api_url = 'https://api.steampowered.com/ISteamApps/GetAppList/v0002/?format=json'
-steamjson = os.path.join(os.path.dirname(__file__), 'steamapi.json')
-PDB = 'https://www.protondb.com/app/'
+from protondb_api import app_url, is_appid, lookup_tiers, search_steam, search_url
 
 
-class Extension(Extension):
-
-    def __init__(self):
-        super(Extension, self).__init__()
-        self.subscribe(KeywordQueryEvent, KeywordQueryEventListener())
+def link_action():
+    return {"open": {"name": "Open in ProtonDB"}}
 
 
-class KeywordQueryEventListener(EventListener):
+class ProtonDBSearch(Extension):
+    def on_input(self, query, trigger_id):
+        query = query.strip()
+        if not query:
+            yield [Result(name="Enter a Steam App ID" if trigger_id == "appid" else "Enter a game name")]
+            return
+        if trigger_id == "appid":
+            if not is_appid(query):
+                yield [Result(name="Enter a valid Steam App ID", description="Example: appid 12210")]
+                return
+            yield [Result(name=f"Open App ID {query}", description=app_url(query), actions=link_action())]
+            return
 
-    def download_api(self):
-        """Download API json file."""
-        data = requests.get(api_url)
-        with open(steamjson, 'wb')as file:
-            file.write(data.content)
-
-    def steam_api_check(self):
-        """Check if api json file exists or is outdated."""
+        fallback = Result(
+            name="Search on ProtonDB",
+            description=search_url(query),
+            actions=link_action(),
+        )
         try:
-            age = int(time.time() - os.path.getmtime(steamjson))
-            if age > 43200:
-                self.download_api()
-        except FileNotFoundError:
-            self.download_api()
+            games = search_steam(query, self.result_limit())
+        except (OSError, ValueError):
+            fallback.name = "Steam search unavailable · open ProtonDB"
+            yield [fallback]
+            return
 
-    def on_event(self, event, extension):
-        """Query ProtonDB."""
-        self.steam_api_check()
-        num = int(extension.preferences['search_results'])
-        appid = extension.preferences['appid']
-        keyword = event.get_keyword() or str()
-        query = event.get_argument() or str()
-        if len(query.strip()) == 0:
-            return RenderResultListAction([
-                ExtensionResultItem(icon='icon.svg',
-                                    name='Enter a search term',
-                                    on_enter=HideWindowAction())
-            ])
-        else:
-            if keyword == appid:
-                data = protondb_api.get_data_appid(query, num)
-            else:
-                data = protondb_api.get_data(query, num)
-            items = []
-            if data.strip() != '':
-                jdata = json.loads(data)
-                for i in jdata:
-                    items.append(ExtensionResultItem(
-                        icon='icon.svg',
-                        name=f"[{i['pdb']}] {i['name']} ({i['appid']})",
-                        description=f"{PDB}{i['appid']}",
-                        on_enter=OpenUrlAction(f"{PDB}{i['appid']}")))
-            return RenderResultListAction(items)
+        if not games:
+            fallback.name = "No Steam matches · search ProtonDB"
+            yield [fallback]
+            return
+
+        # Show usable links immediately; compatible tiers can arrive afterwards.
+        yield self.game_rows(games, {})
+        tiers = lookup_tiers(appid for appid, _ in games)
+        if tiers:
+            yield self.game_rows(games, tiers)
+
+    @staticmethod
+    def game_rows(games, tiers):
+        results = []
+        for appid, name in games:
+            tier = tiers.get(appid)
+            results.append(Result(
+                name=f"[{tier}] {name}" if tier else name,
+                description=app_url(appid),
+                actions=link_action(),
+            ))
+        return results
+
+    def result_limit(self):
+        try:
+            return max(1, min(5, int(self.preferences.get("search_results", 5))))
+        except (TypeError, ValueError):
+            return 5
+
+    def on_result_activation(self, action_id, result):
+        if action_id == "open" and result.description.startswith("https://www.protondb.com/"):
+            return effects.open(result.description)
+        return effects.do_nothing()
 
 
-if __name__ == '__main__':
-    Extension().run()
+if __name__ == "__main__":
+    ProtonDBSearch().run()
